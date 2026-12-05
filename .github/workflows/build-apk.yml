@@ -1,0 +1,230 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Instalar dependencias
+        run: npm install
+      - name: Copiar o app para www
+        run: mkdir -p www && cp index.html www/index.html
+      - name: Criar projeto Android
+        run: npx cap add android
+      - name: Embutir o jogo GILLA
+        run: |
+          if ls gilla.part* >/dev/null 2>&1; then
+            mkdir -p android/app/src/main/assets
+            cat gilla.part* > android/app/src/main/assets/gilla.bin
+            ls -l android/app/src/main/assets/gilla.bin
+            if ! unzip -tq android/app/src/main/assets/gilla.bin >/dev/null; then
+              echo "GILLA incompleto: envie gilla.part1 e gilla.part2 inteiros"
+              exit 1
+            fi
+          else
+            echo "gilla.part* nao encontrado: o jogo nao sera embutido"
+          fi
+      - name: Plugin nativo de apps
+        run: |
+          D=android/app/src/main/java/com/nebula/vrlauncher
+          mkdir -p $D
+          cat > $D/MainActivity.java <<'JAVA_EOF'
+          package com.nebula.vrlauncher;
+
+          import android.os.Bundle;
+          import android.view.WindowManager;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  registerPlugin(NebulaAppsPlugin.class);
+                  super.onCreate(savedInstanceState);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+              }
+          }
+          JAVA_EOF
+          cat > $D/NebulaAppsPlugin.java <<'JAVA_EOF'
+          package com.nebula.vrlauncher;
+
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.ApplicationInfo;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.Bitmap;
+          import android.graphics.Canvas;
+          import android.graphics.drawable.Drawable;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.provider.Settings;
+          import android.util.Base64;
+          import androidx.core.content.FileProvider;
+          import com.getcapacitor.JSArray;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.ByteArrayOutputStream;
+          import java.io.File;
+          import java.io.FileNotFoundException;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Set;
+
+          @CapacitorPlugin(name = "NebulaApps")
+          public class NebulaAppsPlugin extends Plugin {
+
+              private static class Item {
+                  String pkg;
+                  String label;
+                  ResolveInfo ri;
+              }
+
+              private String icon(Drawable d) {
+                  int s = 72;
+                  Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+                  Canvas cv = new Canvas(b);
+                  d.setBounds(0, 0, s, s);
+                  d.draw(cv);
+                  ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                  b.compress(Bitmap.CompressFormat.PNG, 100, bo);
+                  b.recycle();
+                  return "data:image/png;base64," + Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP);
+              }
+
+              @PluginMethod
+              public void list(PluginCall call) {
+                  try {
+                      Context c = getContext();
+                      PackageManager pm = c.getPackageManager();
+                      Intent q = new Intent(Intent.ACTION_MAIN);
+                      q.addCategory(Intent.CATEGORY_LAUNCHER);
+                      List<ResolveInfo> rs = pm.queryIntentActivities(q, 0);
+                      List<Item> items = new ArrayList<>();
+                      Set<String> seen = new HashSet<>();
+                      for (ResolveInfo r : rs) {
+                          String pkg = r.activityInfo.packageName;
+                          if (!seen.add(pkg)) continue;
+                          Item it = new Item();
+                          it.pkg = pkg;
+                          it.label = String.valueOf(r.loadLabel(pm));
+                          it.ri = r;
+                          items.add(it);
+                      }
+                      Collections.sort(items, (a, b) -> a.label.compareToIgnoreCase(b.label));
+                      JSArray arr = new JSArray();
+                      for (Item it : items) {
+                          JSObject o = new JSObject();
+                          o.put("p", it.pkg);
+                          o.put("n", it.label);
+                          boolean game = false;
+                          try {
+                              ApplicationInfo ai = it.ri.activityInfo.applicationInfo;
+                              if ((ai.flags & ApplicationInfo.FLAG_IS_GAME) != 0) game = true;
+                              if (Build.VERSION.SDK_INT >= 26 && ai.category == ApplicationInfo.CATEGORY_GAME) game = true;
+                          } catch (Exception e) { }
+                          o.put("g", game);
+                          try {
+                              o.put("i", icon(it.ri.loadIcon(pm)));
+                          } catch (Exception e) {
+                              o.put("i", "");
+                          }
+                          arr.put(o);
+                      }
+                      JSObject res = new JSObject();
+                      res.put("apps", arr);
+                      call.resolve(res);
+                  } catch (Exception e) {
+                      call.reject(String.valueOf(e.getMessage()));
+                  }
+              }
+
+              @PluginMethod
+              public void launch(PluginCall call) {
+                  String pkg = call.getString("package");
+                  if (pkg == null) {
+                      call.reject("sem pacote");
+                      return;
+                  }
+                  Intent i = getContext().getPackageManager().getLaunchIntentForPackage(pkg);
+                  if (i == null) {
+                      call.reject("nao encontrado");
+                      return;
+                  }
+                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                  getContext().startActivity(i);
+                  call.resolve();
+              }
+
+              @PluginMethod
+              public void install(PluginCall call) {
+                  try {
+                      Context c = getContext();
+                      if (Build.VERSION.SDK_INT >= 26 && !c.getPackageManager().canRequestPackageInstalls()) {
+                          Intent s = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.getPackageName()));
+                          s.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                          c.startActivity(s);
+                          JSObject r = new JSObject();
+                          r.put("needPermission", true);
+                          call.resolve(r);
+                          return;
+                      }
+                      String asset = call.getString("asset", "gilla.bin");
+                      File f = new File(c.getCacheDir(), "gilla.apk");
+                      try (InputStream in = c.getAssets().open(asset); OutputStream out = new FileOutputStream(f)) {
+                          byte[] buf = new byte[65536];
+                          int n;
+                          while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                      }
+                      Uri u = FileProvider.getUriForFile(c, c.getPackageName() + ".fileprovider", f);
+                      Intent i = new Intent(Intent.ACTION_VIEW);
+                      i.setDataAndType(u, "application/vnd.android.package-archive");
+                      i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                      c.startActivity(i);
+                      call.resolve();
+                  } catch (FileNotFoundException e) {
+                      call.reject("GILLA nao esta embutido no app");
+                  } catch (Exception e) {
+                      call.reject(String.valueOf(e.getMessage()));
+                  }
+              }
+          }
+          JAVA_EOF
+      - name: Permissoes, tela cheia e horizontal
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's#<application#<uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <queries>\n        <intent>\n            <action android:name="android.intent.action.MAIN" />\n            <category android:name="android.intent.category.LAUNCHER" />\n        </intent>\n        <package android:name="com.example.novoprojetodejogogill" />\n    </queries>\n    <application#' $M
+          sed -i 's#<activity#<activity android:screenOrientation="landscape"#' $M
+          S=android/app/src/main/res/values/styles.xml
+          sed -i 's#<style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">#&\n        <item name="android:windowFullscreen">true</item>#' $S
+      - name: Sincronizar
+        run: npx cap sync android
+      - name: Compilar APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nebula-vr-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          

@@ -1,0 +1,6 @@
+{
+  "appId": "com.nebula.vrlauncher",
+  "appName": "Nebula VR",
+  "webDir": "www",
+  "server": { "androidScheme": "https" }
+}

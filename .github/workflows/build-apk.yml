@@ -21,9 +21,28 @@ jobs:
           node -e "console.log('Capacitor core', require('@capacitor/core/package.json').version)" || true
           node -e "console.log('Capacitor android', require('@capacitor/android/package.json').version)" || true
       - name: Copiar o app para www
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p www && cp index.html www/index.html
-          if [ -f GILLAMOBILE.apk ]; then cp GILLAMOBILE.apk www/GILLAMOBILE.apk; else echo "::warning::GILLAMOBILE.apk nao esta no repositorio: o botao de instalar do GILLA 2 nao vai funcionar"; fi
+          # 1) procura o GILLAMOBILE.apk em qualquer pasta do repositorio
+          APK=$(find . -path ./node_modules -prune -o -iname 'gillamobile*.apk' -print | head -1)
+          if [ -n "$APK" ]; then
+            echo "APK encontrado no repositorio: $APK"
+            cp "$APK" www/GILLAMOBILE.apk
+          else
+            # 2) senao, baixa da ultima Release do GitHub (serve para arquivos acima de 25 MB)
+            echo "Nao achei no repositorio. Procurando nas Releases..."
+            mkdir -p /tmp/rel
+            gh release download --repo "$GITHUB_REPOSITORY" --pattern 'GILLAMOBILE.apk' --dir /tmp/rel --clobber || true
+            if [ -f /tmp/rel/GILLAMOBILE.apk ]; then
+              cp /tmp/rel/GILLAMOBILE.apk www/GILLAMOBILE.apk
+            else
+              echo "::error::GILLAMOBILE.apk nao foi encontrado nem no repositorio nem nas Releases. Suba o arquivo em Releases do GitHub (o site do GitHub nao aceita arquivo acima de 25 MB)."
+              exit 1
+            fi
+          fi
+          ls -la www/GILLAMOBILE.apk
       - name: Exportar o jogo GILLA (Godot Web)
         run: |
           GV=4.3-stable

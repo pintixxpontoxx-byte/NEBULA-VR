@@ -40,6 +40,7 @@ jobs:
         run: |
           M=android/app/src/main/AndroidManifest.xml
           sed -i 's#<application#<uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application#' $M
+          sed -i 's#<application#<queries><package android:name="com.example.novoprojetodejogogill" /></queries>\n    <application#' $M
           sed -i 's#<activity#<activity android:screenOrientation="landscape"#' $M
           S=android/app/src/main/res/values/styles.xml
           sed -i 's#<style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">#&\n        <item name="android:windowFullscreen">true</item>#' $S

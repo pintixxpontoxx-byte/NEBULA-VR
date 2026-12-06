@@ -16,6 +16,10 @@ jobs:
           java-version: 17
       - name: Instalar dependencias
         run: npm install
+      - name: Versao do Capacitor (so informativo)
+        run: |
+          node -e "console.log('Capacitor core', require('@capacitor/core/package.json').version)" || true
+          node -e "console.log('Capacitor android', require('@capacitor/android/package.json').version)" || true
       - name: Copiar o app para www
         run: |
           mkdir -p www && cp index.html www/index.html

@@ -17,7 +17,9 @@ jobs:
       - name: Instalar dependencias
         run: npm install
       - name: Copiar o app para www
-        run: mkdir -p www && cp index.html www/index.html
+        run: |
+          mkdir -p www && cp index.html www/index.html
+          if [ -f GILLAMOBILE.apk ]; then cp GILLAMOBILE.apk www/GILLAMOBILE.apk; else echo "::warning::GILLAMOBILE.apk nao esta no repositorio: o botao de instalar do GILLA 2 nao vai funcionar"; fi
       - name: Exportar o jogo GILLA (Godot Web)
         run: |
           GV=4.3-stable
@@ -40,10 +42,132 @@ jobs:
         run: |
           M=android/app/src/main/AndroidManifest.xml
           sed -i 's#<application#<uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application#' $M
+          sed -i 's#<application#<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application#' $M
           sed -i 's#<application#<queries><package android:name="com.example.novoprojetodejogogill" /></queries>\n    <application#' $M
           sed -i 's#<activity#<activity android:screenOrientation="landscape"#' $M
           S=android/app/src/main/res/values/styles.xml
           sed -i 's#<style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">#&\n        <item name="android:windowFullscreen">true</item>#' $S
+      - name: Plugin que instala e abre o GILLA 2
+        run: |
+          MA=$(find android/app/src/main/java -name 'MainActivity.java' | head -1)
+          echo "MainActivity: $MA"
+          PD=android/app/src/main/java/com/nebula/installer
+          mkdir -p "$PD" android/app/src/main/res/xml
+          cat > "$PD/GameInstallerPlugin.java" <<'EOF'
+          package com.nebula.installer;
+
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.provider.Settings;
+          import androidx.core.content.FileProvider;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+
+          @CapacitorPlugin(name = "GameInstaller")
+          public class GameInstallerPlugin extends Plugin {
+              private static final String ASSET = "public/GILLAMOBILE.apk";
+
+              @PluginMethod
+              public void status(PluginCall call) {
+                  String pkg = call.getString("package", "");
+                  boolean inst = false;
+                  try {
+                      getContext().getPackageManager().getPackageInfo(pkg, 0);
+                      inst = true;
+                  } catch (Exception e) {
+                  }
+                  JSObject r = new JSObject();
+                  r.put("installed", inst);
+                  call.resolve(r);
+              }
+
+              @PluginMethod
+              public void launch(PluginCall call) {
+                  String pkg = call.getString("package", "");
+                  Intent i = getContext().getPackageManager().getLaunchIntentForPackage(pkg);
+                  if (i == null) {
+                      call.reject("not_installed");
+                      return;
+                  }
+                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                  getContext().startActivity(i);
+                  call.resolve();
+              }
+
+              @PluginMethod
+              public void install(final PluginCall call) {
+                  final Context c = getContext();
+                  if (Build.VERSION.SDK_INT >= 26 && !c.getPackageManager().canRequestPackageInstalls()) {
+                      Intent s = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.getPackageName()));
+                      s.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      c.startActivity(s);
+                      JSObject r = new JSObject();
+                      r.put("needsPermission", true);
+                      call.resolve(r);
+                      return;
+                  }
+                  new Thread(new Runnable() {
+                      @Override
+                      public void run() {
+                          try {
+                              File out = new File(c.getCacheDir(), "gilla2.apk");
+                              InputStream in = c.getAssets().open(ASSET);
+                              OutputStream os = new FileOutputStream(out);
+                              byte[] b = new byte[65536];
+                              int n;
+                              while ((n = in.read(b)) > 0) {
+                                  os.write(b, 0, n);
+                              }
+                              os.close();
+                              in.close();
+                              Uri uri = FileProvider.getUriForFile(c, c.getPackageName() + ".fileprovider", out);
+                              Intent i = new Intent(Intent.ACTION_VIEW);
+                              i.setDataAndType(uri, "application/vnd.android.package-archive");
+                              i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                              c.startActivity(i);
+                              JSObject r = new JSObject();
+                              r.put("started", true);
+                              call.resolve(r);
+                          } catch (Exception e) {
+                              call.reject(String.valueOf(e.getMessage()));
+                          }
+                      }
+                  }).start();
+              }
+          }
+          EOF
+          cat > android/app/src/main/res/xml/file_paths.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
+              <external-path name="my_images" path="." />
+              <cache-path name="my_cache_images" path="." />
+              <files-path name="my_files" path="." />
+          </paths>
+          EOF
+          python3 - "$MA" <<'PY'
+          import sys, re
+          p = sys.argv[1]
+          s = open(p, encoding="utf-8").read()
+          reg = "registerPlugin(com.nebula.installer.GameInstallerPlugin.class);"
+          if "GameInstallerPlugin" not in s:
+              if "onCreate" in s:
+                  s = re.sub(r"(super\.onCreate\()", reg + "\n        \\1", s, count=1)
+              else:
+                  s = re.sub(r"extends BridgeActivity\s*\{\s*\}", "extends BridgeActivity {\n    @Override\n    public void onCreate(android.os.Bundle savedInstanceState) {\n        " + reg + "\n        super.onCreate(savedInstanceState);\n    }\n}", s, count=1)
+              open(p, "w", encoding="utf-8").write(s)
+          print(s)
+          PY
+          grep -q GameInstallerPlugin "$MA"
       - name: Sincronizar
         run: npx cap sync android
       - name: Compilar APK

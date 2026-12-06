@@ -48,22 +48,6 @@ jobs:
           fi
           ls -la www/GILLAMOBILE.apk
           unzip -tq www/GILLAMOBILE.apk || { echo "::error::O GILLAMOBILE.apk esta corrompido ou incompleto (confira se subiu as DUAS partes)."; exit 1; }
-      - name: Exportar o jogo GILLA (Godot Web)
-        run: |
-          GV=4.3-stable
-          wget -q https://github.com/godotengine/godot/releases/download/$GV/Godot_v${GV}_linux.x86_64.zip
-          wget -q https://github.com/godotengine/godot/releases/download/$GV/Godot_v${GV}_export_templates.tpz
-          unzip -q Godot_v${GV}_linux.x86_64.zip
-          mkdir -p ~/.local/share/godot/export_templates/4.3.stable tpl
-          unzip -q Godot_v${GV}_export_templates.tpz -d tpl
-          mv tpl/templates/* ~/.local/share/godot/export_templates/4.3.stable/
-          mkdir -p gilla
-          cp *.gd *.tscn *.glb *.wav *.png project.godot export_presets.cfg hands.js gilla/
-          ./Godot_v${GV}_linux.x86_64 --headless --path gilla --import || true
-          mkdir -p www/gilla
-          ./Godot_v${GV}_linux.x86_64 --headless --path gilla --export-release Web "$PWD/www/gilla/index.html"
-          cp gilla/hands.js www/gilla/hands.js
-          ls -la www/gilla
       - name: Criar projeto Android
         run: npx cap add android
       - name: Permissao de camera, tela cheia e horizontal

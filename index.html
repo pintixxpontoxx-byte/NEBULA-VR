@@ -74,6 +74,8 @@ const screen=new THREE.Mesh(new THREE.PlaneGeometry(SW,SH),new THREE.MeshBasicMa
  [[60,60],[452,290],[110,300],[420,48]].forEach(([a,b])=>{x.beginPath();x.arc(a,b,11,0,7);x.fillStyle='#15191e';x.fill()});
  const back=new THREE.Mesh(new THREE.PlaneGeometry(TW-.012,TH-.012),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(bc),transparent:true,alphaTest:.5}));back.position.z=-.0062;back.rotation.y=PI;tablet.add(back)}
 tablet.position.set(0,1.12,-.40);tablet.rotation.x=-.3;tablet.rotation.y=0;sc.add(tablet);tablet.updateMatrixWorld(true);
+let mode=0;try{mode=(+localStorage.handMode||0)%3}catch(e){}
+const MN=['2 mãos','Só direita','Só esquerda'],allowed=k=>!mode||k==(mode==1?1:0);
 let phase='name',user='';try{user=localStorage.user||''}catch(e){}
 const KR=['1234567890','QWERTYUIOP','ASDFGHJKL','ZXCVBNM'];
 function layout(){const L=[];
@@ -82,6 +84,7 @@ function layout(){const L=[];
    if(j==3)L.push({x:x0+r.length*(w+gp),y,w,h:68,k:'⌫'})});
   L.push({x:56,y:512,w:660,h:68,k:' ',t:'ESPAÇO'},{x:724,y:512,w:244,h:68,k:'OK',t:'OK'})}
  else L.push({x:362,y:548,w:300,h:72,k:'TROCAR',t:'Trocar user'});
+ L.push({x:756,y:48,w:216,h:58,k:'MODE',t:MN[mode]});
  return L}
 let BR=layout();
 const fmt=t=>{const m=Math.floor(t/60),s=(t%60).toFixed(1).padStart(4,'0');return String(m).padStart(2,'0')+':'+s};
@@ -105,6 +108,7 @@ function draw(){
  tex.needsUpdate=true}
 function btnAt(cx,cy){return BR.findIndex(b=>cx>=b.x-3&&cx<=b.x+b.w+3&&cy>=b.y-4&&cy<=b.y+b.h+4)}
 function act(i){const b=BR[i];if(!b)return;
+ if(b.k=='MODE'){mode=(mode+1)%3;try{localStorage.handMode=mode}catch(e){}BR=layout();hov=-1;draw();return}
  if(phase=='name'){
   if(b.k=='⌫')user=user.slice(0,-1);
   else if(b.k=='OK'){if(user.trim()){user=user.trim();phase='lab';BR=layout();hov=-1;showBlocks(true);try{localStorage.user=user}catch(e){}}}
@@ -139,7 +143,7 @@ cv.addEventListener('pointerup',e=>{if(!preview||!drag)return;const m=drag.m;dra
 /* ---------- mãos de esqueleto raio-X ---------- */
 const JN=['wrist','thumb-metacarpal','thumb-phalanx-proximal','thumb-phalanx-distal','thumb-tip','index-finger-metacarpal','index-finger-phalanx-proximal','index-finger-phalanx-intermediate','index-finger-phalanx-distal','index-finger-tip','middle-finger-metacarpal','middle-finger-phalanx-proximal','middle-finger-phalanx-intermediate','middle-finger-phalanx-distal','middle-finger-tip','ring-finger-metacarpal','ring-finger-phalanx-proximal','ring-finger-phalanx-intermediate','ring-finger-phalanx-distal','ring-finger-tip','pinky-finger-metacarpal','pinky-finger-phalanx-proximal','pinky-finger-phalanx-intermediate','pinky-finger-phalanx-distal','pinky-finger-tip'];
 const BONES=[[0,1],[1,2],[2,3],[3,4]];[5,10,15,20].forEach(b=>{BONES.push([0,b],[b,b+1],[b+1,b+2],[b+2,b+3],[b+3,b+4])});BONES.push([5,10],[10,15],[15,20],[6,11],[11,16],[16,21]);
-const boneMat=new THREE.MeshBasicMaterial({color:0xe3f0ff,transparent:true,opacity:.95});
+const boneMat=new THREE.MeshBasicMaterial({color:0xe3f0ff,transparent:true,opacity:.7,depthTest:false});
 const skinMat=new THREE.MeshBasicMaterial({color:0x6fa8ff,transparent:true,opacity:.22,depthWrite:false,blending:THREE.AdditiveBlending});
 const cylG=new THREE.CylinderGeometry(1,1,1,8,1,false),sphG=new THREE.SphereGeometry(1,10,8);
 function inst(g,m,n){const i=new THREE.InstancedMesh(g,m,n);i.frustumCulled=false;i.renderOrder=m===skinMat?2:1;return i}
@@ -151,14 +155,15 @@ const M4=new THREE.Matrix4(),Q=new THREE.Quaternion(),Y=new THREE.Vector3(0,1,0)
 function poseHand(frame,hand,ref,H){
  const sp=JN.map(n=>hand.get(n));if(!frame.fillPoses(sp,ref,H.arr))return false;
  for(let i=0;i<25;i++)H.P[i].set(H.arr[i*16+12],H.arr[i*16+13],H.arr[i*16+14]);
- if(armsOK)return true;
+ drawHand(H);return true}
+function drawHand(H){
  BONES.forEach(([a,b],k)=>{A.copy(H.P[a]);B.copy(H.P[b]);D.subVectors(B,A);const l=D.length()||1e-4;D.divideScalar(l);Q.setFromUnitVectors(Y,D);Pm.addVectors(A,B).multiplyScalar(.5);
   M4.compose(Pm,Q,SC.set(.0032,l,.0032));H.bc.setMatrixAt(k,M4);
   M4.compose(Pm,Q,SC.set(.0095,l,.0095));H.sc.setMatrixAt(k,M4)});
  for(let i=0;i<25;i++){const w=i==0;
   M4.compose(H.P[i],Q.identity(),SC.setScalar(.0055));H.bs.setMatrixAt(i,M4);
   M4.compose(H.P[i],Q.identity(),SC.setScalar(w?.022:.0095));H.ss.setMatrixAt(i,M4)}
- [H.bc,H.sc,H.bs,H.ss].forEach(m=>m.instanceMatrix.needsUpdate=true);return true}
+ [H.bc,H.sc,H.bs,H.ss].forEach(m=>m.instanceMatrix.needsUpdate=true)}
 
 /* ---------- braços (modelo GLB ligado ao corpo) ---------- */
 const ARM_S=.63,RMAX=.78,SHX=.19,SHY=-.22,SHZ=.03;
@@ -181,10 +186,10 @@ async function loadArms(){try{
  for(let k=0;k<2;k++){const d=hd.arms[k];
   const g=new THREE.BufferGeometry();g.setAttribute('position',full.attributes.position);g.setAttribute('uv',full.attributes.uv);g.setAttribute('normal',full.attributes.normal);
   g.setIndex(new THREE.BufferAttribute(k?ix.subarray(hd.nL):ix.subarray(0,hd.nL),1));
-  const U={uWm:{value:new THREE.Vector3(...d.Wm)},uAx:{value:new THREE.Vector3(...d.ax)},uLen:{value:d.len},uDelta:{value:new THREE.Vector3()}};
+  const U={uWm:{value:new THREE.Vector3(...d.Wm)},uAx:{value:new THREE.Vector3(...d.ax)},uLen:{value:d.len},uK:{value:new THREE.Vector3(1,0,0)},uAng:{value:0},uS:{value:1}};
   const m=new THREE.MeshStandardMaterial({map:tx,roughness:.65,metalness:0,emissive:0xffffff,emissiveMap:tx,emissiveIntensity:.5,side:THREE.DoubleSide});
-  m.onBeforeCompile=sh=>{Object.assign(sh.uniforms,U);sh.vertexShader='uniform vec3 uWm,uAx,uDelta;uniform float uLen;\n'+sh.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nfloat uu=clamp(dot(uWm-position,uAx)/uLen,0.,1.);transformed+=uDelta*pow(uu,1.4);')};
-  m.customProgramCacheKey=()=>'arm'+k;
+  m.onBeforeCompile=sh=>{Object.assign(sh.uniforms,U);sh.vertexShader='uniform vec3 uWm,uAx,uK;uniform float uLen,uAng,uS;\n'+sh.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nfloat al=dot(uWm-position,uAx);float uu=clamp(al/uLen,0.,1.);vec3 r=transformed-uWm;r-=uAx*max(al,0.)*(uS-1.);float an=uAng*smoothstep(0.,.45,uu);r=r*cos(an)+cross(uK,r)*sin(an)+uK*dot(uK,r)*(1.-cos(an));transformed=uWm+r;')};
+   m.customProgramCacheKey=()=>'arm'+k;
   const mesh=new THREE.Mesh(g,m);mesh.frustumCulled=false;mesh.matrixAutoUpdate=false;sc.add(mesh);
   const f=new THREE.Vector3(...d.fm),n=new THREE.Vector3(...d.pm);n.addScaledVector(f,-n.dot(f)).normalize();
   const Bm=new THREE.Matrix4().makeBasis(f,n,new THREE.Vector3().crossVectors(f,n));
@@ -208,7 +213,7 @@ function updateArms(head,yaw,tr,dt){
   Pp.copy(a.Wm).multiplyScalar(ARM_S).applyQuaternion(a.q);Pp.subVectors(a.wr,Pp);
   a.mesh.matrix.compose(Pp,a.q,SCv.setScalar(ARM_S));a.mesh.matrixWorld.copy(a.mesh.matrix);a.mesh.matrixWorldNeedsUpdate=false;
   Qi.copy(a.q).invert();Vt.subVectors(Sh,Pp).applyQuaternion(Qi).divideScalar(ARM_S);
-  a.U.uDelta.value.copy(Vt.sub(a.B)).clampLength(0,1.4);a.sph.position.copy(Sh)}}
+  a.U.uAng.value=0;a.U.uS.value=1;/* braço rígido: sem dobrar nem esticar */a.sph.position.copy(Sh)}}
 loadArms();
 
 /* ---------- VR Box: giroscópio, visão dupla e mãos pela câmera ---------- */
@@ -230,17 +235,26 @@ async function startCamHands(){if(hlm||hStart)return;hStart=true;try{
 }catch(e){console.warn('câmera/mãos:',e)}hStart=false}
 function stopCamHands(){const st=hvid.srcObject;if(st)st.getTracks().forEach(t=>t.stop());hvid.srcObject=null;hlm=null}
 const LV=new THREE.Vector3();
+const MAP=[0,1,2,3,4,6,7,8,9,11,12,13,14,16,17,18,19,21,22,23,24],MCP=[[5,5],[10,9],[15,13],[20,17]];
 function detect(t){if(!hlm||hvid.readyState<2||t-lastDet<33)return;lastDet=t;
  let r;try{r=hlm.detectForVideo(hvid,t)}catch(e){return}
- const th=Math.tan(HF/2),tv=th*hvid.videoHeight/hvid.videoWidth,ar=hvid.videoHeight/hvid.videoWidth;
- (r.landmarks||[]).forEach((lm,hi)=>{
-  const k=r.handednesses[hi][0].categoryName=='Left'?1:0,B=BH[k];
-  const wn=Math.hypot(lm[5].x-lm[17].x,(lm[5].y-lm[17].y)*ar)||.01,d=Math.max(.2,Math.min(.85,.085/(wn*2*th))),W0=2*th*d;
-  const put=(i,j)=>{const dI=d+lm[j].z*W0;LV.set((lm[j].x-.5)*2*th*dI,-(lm[j].y-.5)*2*tv*dI,-dI).applyQuaternion(cam.quaternion).add(cam.position);
-   if(B.has)B.P[i].lerp(LV,.55);else B.P[i].copy(LV)};
-  put(0,0);put(4,4);put(5,5);put(9,8);put(11,9);put(20,17);B.has=true;B.seen=t;
-  const pr=Math.hypot(lm[4].x-lm[8].x,(lm[4].y-lm[8].y)*ar)/wn;B.pinch=B.pinch?pr<.55:pr<.38;
-  const fd=[8,12,16,20].reduce((q,i)=>q+Math.hypot(lm[i].x-lm[0].x,(lm[i].y-lm[0].y)*ar),0)/4/wn;B.fist=B.fist?fd<1.9:fd<1.45});
+ const th=Math.tan(HF/2),ar=hvid.videoHeight/hvid.videoWidth,tv=th*ar,used=[false,false];
+ (r.landmarks||[]).forEach((lm,hi)=>{const w=r.worldLandmarks[hi];
+  // lado: primeiro pela posição anterior, depois pela etiqueta (que às vezes pisca)
+  let k=r.handednesses[hi][0].categoryName=='Left'?1:0,best=.18;
+  BH.forEach((b,j)=>{if(b.has&&t-b.seen<300){const q=Math.hypot(lm[0].x-b.u,(lm[0].y-b.v)*ar);if(q<best){best=q;k=j}}});
+  if(used[k])k=1-k;if(used[k]||!allowed(k))return;used[k]=true;
+  const B=BH[k];B.u=lm[0].x;B.v=lm[0].y;
+  let im=0,wd=0;[[0,5],[0,9],[0,17],[5,17]].forEach(([a,b])=>{im+=Math.hypot(lm[a].x-lm[b].x,(lm[a].y-lm[b].y)*ar);wd+=Math.hypot(w[a].x-w[b].x,w[a].y-w[b].y)});
+  const raw=Math.max(.2,Math.min(.9,wd/((im||.01)*2*th)));B.d=B.has?B.d+(raw-B.d)*.3:raw;
+  MAP.forEach((i,j)=>{const z=B.d+w[j].z-w[0].z;
+   LV.set((lm[j].x-.5)*2*th*z,-(lm[j].y-.5)*2*tv*z,-z).applyQuaternion(cam.quaternion).add(cam.position);
+   if(B.has)B.P[i].lerp(LV,Math.min(.9,.3+B.P[i].distanceTo(LV)*15));else B.P[i].copy(LV)});
+  MCP.forEach(([i,j])=>B.P[i].lerpVectors(B.P[0],B.P[MAP[j]],.3));
+  B.has=true;B.seen=t;
+  const dist=(a,b)=>Math.hypot(w[a].x-w[b].x,w[a].y-w[b].y,w[a].z-w[b].z),pw=dist(5,17)||.01;
+  const pr=dist(4,8)/pw;B.pinch=B.pinch?pr<.55:pr<.38;
+  const fd=[8,12,16,20].reduce((q,i)=>q+dist(i,0),0)/4/pw;B.fist=(B.fist?fd<1.9:fd<1.45)&&dist(8,0)/pw<1.6});
 }
 /* ---------- pegar o tablet (pinça ou punho; duas mãos seguram juntas) ---------- */
 const HS=[0,1].map(()=>({has:false,G:new THREE.Vector3(),f:new THREE.Vector3(),n:new THREE.Vector3(),tip:null,hold:false,near:false})),
@@ -249,7 +263,7 @@ const HM=new THREE.Matrix4(),IM=new THREE.Matrix4(),TM=new THREE.Matrix4(),ONE=n
 let H2=-1,settle=false;
 function fillHS(k,P,fr){const h=HS[k],g=GR[k];h.has=true;h.f.copy(fr.f);h.n.copy(fr.n);h.tip=P[9];
  const dp=P[4].distanceTo(P[9]);g.pinch=g.pinch?dp<.036:dp<.024;
- const fd=(P[9].distanceTo(P[0])+P[14].distanceTo(P[0])+P[19].distanceTo(P[0])+P[24].distanceTo(P[0]))/4;g.fist=g.fist?fd<.115:fd<.09;
+ const fd=(P[9].distanceTo(P[0])+P[14].distanceTo(P[0])+P[19].distanceTo(P[0])+P[24].distanceTo(P[0]))/4;g.fist=(g.fist?fd<.115:fd<.09)&&P[9].distanceTo(P[0])<.11;
  if(g.pinch)h.G.addVectors(P[4],P[9]).multiplyScalar(.5);else h.G.set(0,0,0).add(P[0]).add(P[5]).add(P[10]).add(P[15]).add(P[20]).multiplyScalar(.2);
  Lc.copy(h.G);tablet.worldToLocal(Lc);h.near=Math.abs(Lc.x)<TW/2+.06&&Math.abs(Lc.y)<TH/2+.06&&Math.abs(Lc.z)<.07;h.hold=g.pinch||g.fist}
 function handM(h,out){C.crossVectors(h.f,h.n);Bt.makeBasis(h.f,h.n,C);Gq.setFromRotationMatrix(Bt);return out.compose(h.G,Gq,ONE)}
@@ -274,8 +288,8 @@ function interact(dt){let holdAny=false;
  else if(settle){const al=1-Math.exp(-dt*10);tablet.position.lerp(SPs,al);tablet.quaternion.slerp(SQs,al);if(tablet.position.distanceTo(SPs)<.002)settle=false}
  tablet.updateMatrixWorld(true)}
 function boxHands(tr,t,dt){detect(t);let any=false;
- for(let k=0;k<2;k++){const B=BH[k];if(t-B.seen>300){B.has=false;B.pinch=false;B.armed=true;continue}
-  any=true;tr[k]=trackedFrame(B.P,k);
+ for(let k=0;k<2;k++){const B=BH[k];if(t-B.seen>300||!allowed(k)){B.has=false;B.pinch=false;B.armed=true;continue}
+  any=true;tr[k]=trackedFrame(B.P,k);hands[k].P.forEach((v,i)=>v.copy(B.P[i]));drawHand(hands[k]);
   RC.ray.origin.copy(cam.position);RC.ray.direction.subVectors(B.P[9],cam.position).normalize();RC.near=0;RC.far=8;
   const i=rayBtn();if(i>=0)H2=i;const hit=RC.intersectObject(tablet,true).length>0;
   const h=HS[k],g=GR[k];h.has=true;h.f.copy(tr[k].f);h.n.copy(tr[k].n);h.tip=B.P[9];
@@ -306,21 +320,22 @@ function loop(t,frame){
   const ref=R.xr.getReferenceSpace(),ss=R.xr.getSession();const seen=[false,false];
   const vp=frame.getViewerPose(ref);if(vp){const p=vp.transform.position,o=vp.transform.orientation;HD.set(p.x,p.y,p.z);FW.set(0,0,-1).applyQuaternion(RQ.set(o.x,o.y,o.z,o.w));yaw=Math.atan2(-FW.x,-FW.z)}
   for(const src of ss.inputSources){
-   if(src.hand){const k=src.handedness=='left'?0:1,H=hands[k];
+   if(src.hand){const k=src.handedness=='left'?0:1,H=hands[k];if(!allowed(k))continue;
     if(poseHand(frame,src.hand,ref,H)){seen[k]=true;tr[k]=trackedFrame(H.P,k);fillHS(k,H.P,tr[k])}
    }else if(src.targetRaySpace){const p=frame.getPose(src.targetRaySpace,ref);
     if(p){const o=p.transform.orientation;RC.ray.origin.set(p.transform.position.x,p.transform.position.y,p.transform.position.z);RC.ray.direction.set(0,0,-1).applyQuaternion(RQ.set(o.x,o.y,o.z,o.w));RC.near=0;RC.far=3;const i=rayBtn();if(i>=0)H2=i}}
   }
-  hands.forEach((H,k)=>H.g.visible=seen[k]&&!armsOK)}
+  }
  if(inBox)boxHands(tr,t,dt);
  interact(dt);
  if(xr){for(let k=0;k<2;k++){const h=HS[k];if(!h.has||GR[k].on)continue;
   loc.copy(h.tip);tablet.worldToLocal(loc);
   const cx=(loc.x+SW/2)/SW*CW,cy=(SH/2-loc.y)/SH*CH,d=loc.z-ZS,i=btnAt(cx,cy);
   if(i>=0&&d>-.03&&d<.03){H2=i;if(d<.004&&hands[k].armed){hands[k].armed=false;act(i)}}
-  if(d>.015||i<0)hands[k].armed=true}}
+  if(d>.012)hands[k].armed=true}}
  if(xr||inBox)setHov(H2);
  if(armsOK)updateArms(HD,yaw,tr,dt);
+ for(let k=0;k<2;k++){hands[k].g.visible=!!tr[k];}
  if(inBox){const w=innerWidth,h=innerHeight,p0=SP0.copy(cam.position);R.setScissorTest(true);cam.aspect=w/2/h;cam.updateProjectionMatrix();
   [-1,1].forEach((sg,i)=>{cam.position.copy(p0).add(SV0.set(sg*.032,0,0).applyQuaternion(cam.quaternion));cam.updateMatrixWorld();R.setViewport(i*w/2,0,w/2,h);R.setScissor(i*w/2,0,w/2,h);R.render(sc,cam)});
   cam.position.copy(p0);R.setScissorTest(false)}

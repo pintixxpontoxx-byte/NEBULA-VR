@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mão em tempo real</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #222; overflow: hidden; touch-action: none; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  video { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  #hud {
+    position: fixed; top: 8px; left: 8px; right: 8px; z-index: 2;
+    padding: 6px 10px; border-radius: 10px; background: rgba(255,255,255,.88);
+    font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; color: #0a7a35;
+  }
+  #bar { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 2; display: flex; gap: 8px; }
+  button {
+    font: 14px system-ui, sans-serif; padding: 8px 14px; border: 0; border-radius: 999px;
+    background: rgba(255,255,255,.9); color: #222;
+  }
+  #msg {
+    position: fixed; inset: 0; z-index: 3; display: flex; align-items: center; justify-content: center;
+    text-align: center; padding: 24px; color: #fff; font: 16px system-ui, sans-serif; background: #222;
+  }
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted></video>
+<canvas id="c"></canvas>
+<div id="hud">iniciando…</div>
+<div id="bar">
+  <button id="bSplit">Tela dividida</button>
+  <button id="bRes">Resolução 1.25</button>
+</div>
+<div id="msg">Toque para ativar a câmera</div>
+
+<script type="module">
+import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+const $ = id => document.getElementById(id);
+const video = $("cam"), canvas = $("c"), hud = $("hud"), msg = $("msg");
+const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+
+/* ---------- Ajustes ---------- */
+const cfg = {
+  split: true,        // tela dividida (duas vistas)
+  res: 1.25,          // escala de renderização (era 1.75)
+  tau: 35,            // ms de suavização (menor = mais rápido, maior = mais estável)
+  latency: 45,        // ms de latência da câmera a compensar na predição
+  maxLead: 130,       // limite da predição em ms
+  hold: 350,          // ms que a mão fica visível após perder a detecção
+};
+const RES_STEPS = [1.0, 1.25, 1.5, 1.75];
+
+/* ---------- Estado da mão ---------- */
+const N = 21;
+let target = null, prev = null, tTarget = 0, tPrev = 0;
+const cur = Array.from({ length: N }, () => ({ x: .5, y: .5 }));
+let hasHand = false, alpha = 0;
+let aiMs = 0, handFps = 0, handCount = 0, camFps = 30;
+
+/* ---------- Canvas ---------- */
+let W = 0, H = 0;
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, cfg.res);
+  W = Math.round(innerWidth * dpr);
+  H = Math.round(innerHeight * dpr);
+  canvas.width = W; canvas.height = H;
+}
+addEventListener("resize", resize);
+resize();
+
+$("bSplit").onclick = () => { cfg.split = !cfg.split; };
+$("bRes").onclick = e => {
+  const i = (RES_STEPS.indexOf(cfg.res) + 1) % RES_STEPS.length;
+  cfg.res = RES_STEPS[i];
+  e.target.textContent = "Resolução " + cfg.res;
+  resize();
+};
+
+/* ---------- Câmera + IA ---------- */
+let landmarker = null, running = false;
+
+async function start() {
+  msg.textContent = "Carregando…";
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60, min: 30 } },
+  });
+  video.srcObject = stream;
+  await video.play();
+  camFps = Math.round(stream.getVideoTracks()[0].getSettings().frameRate || 30);
+
+  const fileset = await FilesetResolver.forVisionTasks(
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+  const opts = delegate => ({
+    baseOptions: {
+      modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+      delegate,
+    },
+    runningMode: "VIDEO", numHands: 1,
+    minHandDetectionConfidence: .5, minHandPresenceConfidence: .5, minTrackingConfidence: .5,
+  });
+  try { landmarker = await HandLandmarker.createFromOptions(fileset, opts("GPU")); }
+  catch { landmarker = await HandLandmarker.createFromOptions(fileset, opts("CPU")); }
+
+  msg.remove();
+  running = true;
+  detectLoop();
+  requestAnimationFrame(draw);
+}
+
+let lastVideoTime = -1;
+function detectLoop() {
+  // roda a IA só quando chega quadro novo da câmera (sem trabalho repetido)
+  const step = () => {
+    if (!running) return;
+    if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+      lastVideoTime = video.currentTime;
+      const t0 = performance.now();
+      const r = landmarker.detectForVideo(video, t0);
+      const t1 = performance.now();
+      aiMs = aiMs * .8 + (t1 - t0) * .2;
+      handCount++;
+      onResult(r, t1);
+    }
+    if ("requestVideoFrameCallback" in video) video.requestVideoFrameCallback(step);
+    else requestAnimationFrame(step);
+  };
+  step();
+}
+
+function onResult(r, now) {
+  const lm = r.landmarks && r.landmarks[0];
+  if (!lm) { target = null; prev = null; return; }
+  // espelha X (câmera frontal) e guarda as duas últimas leituras
+  prev = target; tPrev = tTarget;
+  target = lm.map(p => ({ x: 1 - p.x, y: p.y }));
+  tTarget = now;
+  if (!hasHand) { target.forEach((p, i) => { cur[i].x = p.x; cur[i].y = p.y; }); prev = null; }
+  hasHand = true;
+}
+
+/* ---------- Predição + suavização (roda todo frame) ---------- */
+function update(now, dt) {
+  if (target && now - tTarget < cfg.hold) {
+    const age = now - tTarget;
+    let lead = 0, dtDet = 0;
+    if (prev && tTarget > tPrev) {
+      dtDet = tTarget - tPrev;
+      lead = Math.min(age + cfg.latency, cfg.maxLead);
+    }
+    const a = 1 - Math.exp(-dt / cfg.tau);
+    for (let i = 0; i < N; i++) {
+      let x = target[i].x, y = target[i].y;
+      if (dtDet > 0 && dtDet < 250) {
+        x += (target[i].x - prev[i].x) / dtDet * lead;
+        y += (target[i].y - prev[i].y) / dtDet * lead;
+      }
+      cur[i].x += (x - cur[i].x) * a;
+      cur[i].y += (y - cur[i].y) * a;
+    }
+    alpha = Math.min(1, alpha + dt / 80);
+  } else {
+    alpha = Math.max(0, alpha - dt / 200);
+    if (alpha === 0) hasHand = false;
+  }
+}
+
+/* ---------- Desenho ---------- */
+const FINGERS = [[1,2,3,4],[5,6,7,8],[9,10,11,12],[13,14,15,16],[17,18,19,20]];
+const PALM = [0,1,5,9,13,17];
+let ft = performance.now(), frames = 0, fps = 0, drawMs = 0, last = performance.now();
+
+function drawScene(x0, w, h, scene) {
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x0, 0, w, h); ctx.clip();
+  ctx.fillStyle = "#f7f8fa"; ctx.fillRect(x0, 0, w, h);
+  if (alpha > 0.01) {
+    // mapeia o vídeo (4:3) para a metade da tela mantendo proporção (cover)
+    const va = (video.videoWidth || 640) / (video.videoHeight || 480);
+    let sw = w, sh = w / va;
+    if (sh < h) { sh = h; sw = h * va; }
+    const ox = x0 + (w - sw) / 2, oy = (h - sh) / 2;
+    const P = cur.map(p => [ox + p.x * sw, oy + p.y * sh]);
+    const u = Math.min(w, h) / 40; // unidade de espessura
+
+    ctx.globalAlpha = alpha;
+    ctx.lineJoin = ctx.lineCap = "round";
+
+    const path = idx => { ctx.beginPath(); idx.forEach((i, k) => k ? ctx.lineTo(...P[i]) : ctx.moveTo(...P[i])); };
+
+    // contorno
+    ctx.strokeStyle = "#7b8296"; ctx.fillStyle = "#7b8296";
+    ctx.lineWidth = u * 2.4;
+    FINGERS.forEach(f => { path(f); ctx.stroke(); });
+    path(PALM); ctx.closePath(); ctx.stroke(); ctx.fill();
+    // preenchimento
+    ctx.strokeStyle = ctx.fillStyle = "#f1f3f9";
+    ctx.lineWidth = u * 1.7;
+    FINGERS.forEach(f => { path(f); ctx.stroke(); });
+    path(PALM); ctx.closePath(); ctx.stroke(); ctx.fill();
+
+    // cursor no indicador
+    const [cx, cy] = P[8];
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = u * .18; ctx.strokeStyle = "#555";
+    ctx.beginPath(); ctx.arc(cx, cy, u * 1.9, 0, 7); ctx.stroke();
+    ctx.lineWidth = u * .12; ctx.strokeStyle = "#fff";
+    ctx.beginPath(); ctx.arc(cx, cy, u * 1.55, 0, 7); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function draw(now) {
+  const t0 = performance.now();
+  const dt = Math.min(now - last, 50); last = now;
+  update(now, dt);
+
+  if (cfg.split) {
+    const half = W / 2;
+    drawScene(0, half, H);
+    drawScene(half, half, H);
+  } else {
+    drawScene(0, W, H);
+  }
+  drawMs = drawMs * .9 + (performance.now() - t0) * .1;
+
+  frames++;
+  if (now - ft >= 500) {
+    fps = Math.round(frames * 1000 / (now - ft));
+    handFps = Math.round(handCount * 1000 / (now - ft));
+    frames = 0; handCount = 0; ft = now;
+    hud.textContent =
+      `${fps} fps · mão ${handFps} fps · IA ${aiMs.toFixed(0)}ms · desenho ${drawMs.toFixed(1)}ms · cam ${camFps} · res ${cfg.res}`;
+  }
+  requestAnimationFrame(draw);
+}
+
+/* ---------- Início (exige toque por causa da câmera) ---------- */
+msg.addEventListener("click", () => {
+  start().catch(err => { msg.textContent = "Erro: " + err.message + " (use HTTPS e permita a câmera)"; });
+}, { once: true });
+</script>
+</body>
+</html>
